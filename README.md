@@ -42,6 +42,7 @@ Run locally with your own platform credentials and a client that supports stdio 
 - `pinterest_create_ad` waits, up to six reads, for a fresh video Pin to be transcoded before its single creation request.
 - A 4xx answer to a confirmed write is reported as `outcome: "rejected"` instead of `not_applied`. An unknown outcome after a 5xx now carries Pinterest's status and message.
 - Expose 30 read tools and 34 write tools.
+- Update the lockfile to `hono` 4.13.24, `@hono/node-server` 2.1.11 and `cross-spawn` 7.1.2, which fix the advisories GHSA-ghv9-86vm-4v8m, GHSA-jpvv-r467-5p4w and GHSA-4m76-xfj5-7975 among others. `npm audit --omit=dev` reports no vulnerability again.
 
 **Earlier releases**
 
