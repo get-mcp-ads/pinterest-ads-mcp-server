@@ -1,6 +1,6 @@
 /** Copyright 2026 GetMCPAds. SPDX-License-Identifier: Apache-2.0 */
-// Types des catalogues Pinterest, extraits de la source de référence.
-// Seuls ceux dont dépendent metrics.ts et dimensions.ts.
+// Pinterest catalog types, taken from the reference source.
+// Only the ones metrics.ts and dimensions.ts depend on.
 
 export interface PinterestMetricDefinition {
   key: string;

@@ -585,8 +585,9 @@ export function registerPinterestTools(server: McpServer, config: PinterestConfi
         const maxAds = typeof input.maxAds === "number" ? input.maxAds : 250;
         const maxPins = typeof input.maxPins === "number" ? input.maxPins : 40;
 
-        // Vérifié sur la spec v5 : entity_statuses vaut ["ACTIVE","PAUSED"] par
-        // défaut; sans le forcer, les campagnes passées (archivées) disparaissent.
+        // Checked against the v5 spec: entity_statuses defaults to
+        // ["ACTIVE","PAUSED"]; unless it is forced, past (archived) campaigns
+        // disappear.
         const ads: PinterestAd[] = [];
         let bookmark: string | undefined;
         do {
@@ -684,9 +685,9 @@ export function registerPinterestTools(server: McpServer, config: PinterestConfi
 }
 
 /**
- * Prédicat catalogue partagé avec pinterest_get_creative_assets (logique
- * identique à serializeCreative) : promotion produit, formats shopping,
- * campagne catalogue ou ad group alimenté par un feed.
+ * Catalog predicate shared with pinterest_get_creative_assets (same logic as
+ * serializeCreative): product promotion, shopping formats, catalog campaign
+ * or ad group fed by a feed.
  */
 function isCatalogAd(
   ad: PinterestAd,
@@ -708,9 +709,9 @@ function isCatalogAd(
 }
 
 /**
- * Vérifié en live : Pinterest renvoie feed_profile_id "0" (chaîne) sur les ad
- * groups classiques; un simple test de truthiness classe alors tout le compte
- * en catalogue.
+ * Checked live: Pinterest returns feed_profile_id "0" (a string) on regular ad
+ * groups, so a plain truthiness test would classify the whole account as
+ * catalog.
  */
 function hasFeedProfile(feedProfileId: unknown): boolean {
   const value = String(feedProfileId ?? "").trim();

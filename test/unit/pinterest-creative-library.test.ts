@@ -2,10 +2,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { collect } from "./catalogue";
 
 /**
- * Handler de la bibliothèque créative Pinterest, exercé avec fetch mocké sur
- * les formes de la spec v5 (v5.28.0, 28/08/2026) : ads → pins → media, statuts
- * forcés (l'API omet ARCHIVED par défaut), formats catalogue exclus, et un
- * plafond de résolution de pins (quota d'app Pinterest le plus serré du produit).
+ * Pinterest creative library handler, run with a mocked fetch on the shapes of
+ * the v5 spec (v5.28.0, 2026-08-28): ads → pins → media, forced statuses (the
+ * API omits ARCHIVED by default), catalog formats excluded, and a cap on pin
+ * resolution (the tightest Pinterest app quota).
  */
 
 const CONFIG = { accessToken: "test-token" } as const;
@@ -14,7 +14,7 @@ type ToolResult = { content: [{ type: "text"; text: string }]; isError?: boolean
 
 function pinterestTool(name: string) {
   const tool = collect("pinterest_ads", CONFIG).find((t) => t.name === name);
-  if (!tool) throw new Error(`tool ${name} introuvable dans le registre pinterest_ads`);
+  if (!tool) throw new Error(`tool ${name} not found in the pinterest_ads registry`);
   return tool;
 }
 
@@ -28,18 +28,18 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 const CAMPAIGNS = [{ id: "c1", name: "BF nov 2025", objective_type: "AWARENESS" }];
-// Vérifié en live : les ad groups classiques portent feed_profile_id "0" (chaîne),
-// qui ne doit PAS être pris pour un feed catalogue.
+// Checked live: regular ad groups carry feed_profile_id "0" (a string),
+// which must NOT be taken for a catalog feed.
 const AD_GROUPS = [{ id: "g1", campaign_id: "c1", feed_profile_id: "0" }];
 const ADS = [
   { id: "a1", ad_group_id: "g1", name: "Pin image", pin_id: "p1", status: "ARCHIVED", creative_type: "REGULAR" },
-  { id: "a2", ad_group_id: "g1", name: "Pin vidéo", pin_id: "p2", status: "ACTIVE", creative_type: "VIDEO" },
+  { id: "a2", ad_group_id: "g1", name: "Video pin", pin_id: "p2", status: "ACTIVE", creative_type: "VIDEO" },
   { id: "a3", ad_group_id: "g1", name: "Shopping", pin_id: "p3", status: "ACTIVE", creative_type: "SHOPPING" },
 ];
 const PINS: Record<string, unknown> = {
   p1: {
     id: "p1",
-    title: "Visuel soldes",
+    title: "Sale visual",
     media: {
       media_type: "image",
       images: {
@@ -50,7 +50,7 @@ const PINS: Record<string, unknown> = {
   },
   p2: {
     id: "p2",
-    title: "UGC vidéo",
+    title: "UGC video",
     media: {
       media_type: "video",
       cover_image_url: "https://i.pinimg.com/1200x/co/ve/r.jpg",
@@ -86,7 +86,7 @@ afterEach(() => {
 });
 
 describe("pinterest_list_ad_creatives", () => {
-  it("force les trois statuts, exclut le catalogue et résout les médias des pins", async () => {
+  it("forces the three statuses, excludes catalog ads and resolves pin media", async () => {
     const { requested } = stubPinterestFetch();
 
     const result = (await pinterestTool("pinterest_list_ad_creatives").handler({
@@ -96,7 +96,7 @@ describe("pinterest_list_ad_creatives", () => {
 
     const adsUrl = requested.find((u) => u.pathname.endsWith("/ads"));
     expect(adsUrl?.searchParams.get("entity_statuses")).toBe("ACTIVE,PAUSED,ARCHIVED");
-    // La shopping ad est exclue AVANT la résolution : son pin n'est jamais lu.
+    // The shopping ad is excluded BEFORE resolution: its pin is never read.
     expect(requested.some((u) => u.pathname.endsWith("/pins/p3"))).toBe(false);
 
     expect(payload.scannedAdCount).toBe(3);
@@ -114,7 +114,7 @@ describe("pinterest_list_ad_creatives", () => {
     expect((payload.limitations as string[]).join(" ")).toContain("i.pinimg.com");
   });
 
-  it("omet entity_statuses quand includeArchived est désactivé", async () => {
+  it("omits entity_statuses when includeArchived is off", async () => {
     const { requested } = stubPinterestFetch();
 
     await pinterestTool("pinterest_list_ad_creatives").handler({
@@ -126,7 +126,7 @@ describe("pinterest_list_ad_creatives", () => {
     expect(adsUrl?.searchParams.get("entity_statuses")).toBeNull();
   });
 
-  it("plafonne la résolution de pins et le signale", async () => {
+  it("caps pin resolution and reports it", async () => {
     stubPinterestFetch();
 
     const result = (await pinterestTool("pinterest_list_ad_creatives").handler({
@@ -141,7 +141,7 @@ describe("pinterest_list_ad_creatives", () => {
     expect((payload.warnings as string[]).some((w) => w.includes("maxPins"))).toBe(true);
   });
 
-  it("exclut un ad group relié à un vrai feed catalogue, mais pas feed_profile_id \"0\"", async () => {
+  it("excludes an ad group linked to a real catalog feed, but not feed_profile_id \"0\"", async () => {
     const requested: URL[] = [];
     const fetchMock = vi.fn(async (input: unknown) => {
       const url = new URL(String(input));
@@ -175,7 +175,7 @@ describe("pinterest_list_ad_creatives", () => {
     expect((payload.creatives as Record<string, unknown>[])[0].adId).toBe("a1");
   });
 
-  it("transforme un pin illisible en warning sans faire échouer l'appel", async () => {
+  it("turns an unreadable pin into a warning without failing the call", async () => {
     stubPinterestFetch({ pinFailureIds: ["p2"] });
 
     const result = (await pinterestTool("pinterest_list_ad_creatives").handler({
