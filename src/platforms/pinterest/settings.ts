@@ -1,6 +1,15 @@
 /** Copyright 2026 getmcpads. SPDX-License-Identifier: Apache-2.0 */
 type Row = Record<string, any>;
 
+/**
+ * Pinterest documents the LEADS objective, but the pinned OpenAPI enum omits
+ * it. LEADS takes the same campaign fields as SALES, so only the schema check
+ * reads it as SALES; the request keeps LEADS.
+ */
+export function pinterestSchemaPayload(payload: Row): Row {
+  return payload.objective_type === 'LEADS' ? { ...payload, objective_type: 'SALES' } : payload;
+}
+
 /** Cross-field rules not expressed by Pinterest's generated OpenAPI validators. */
 export function validatePinterestSettings(kind: 'campaign' | 'adgroup' | 'ad', value: Row, complete = false) {
   for (const field of ['daily_spend_cap', 'lifetime_spend_cap', 'budget_in_micro_currency', 'bid_in_micro_currency']) {

@@ -1,8 +1,8 @@
 {
   "serverInfo": {
     "name": "@getmcpads/pinterest-ads-mcp-server",
-    "title": "Pinterest Ads MCP server: 29 read tools, 30 opt-in preview-first writes.",
-    "version": "2.1.2",
+    "title": "Pinterest Ads MCP server: 30 read tools, 34 opt-in preview-first writes.",
+    "version": "2.2.0",
     "websiteUrl": "https://www.getmcpads.com/tools/pinterest-ads",
     "icons": [
       {
@@ -372,7 +372,7 @@
     {
       "name": "pinterest_run_report",
       "title": "pinterest run report",
-      "description": "Run a read-only Pinterest Ads report. Auto-routes old/wide or explicit async requests through Pinterest async reports. Uses raw Pinterest reporting column names.",
+      "description": "Run a read-only Pinterest Ads report. Old/wide requests run async, split by 185 days. Totals recompute ratios. Uses raw Pinterest column names.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -480,21 +480,21 @@
             "maximum": 5000
           },
           "clickWindowDays": {
-            "description": "Click-through attribution window, in days.",
+            "description": "Days; Ads Manager \"Clicks N days\".",
             "default": 30,
             "type": "integer",
             "minimum": 0,
             "maximum": 60
           },
           "engagementWindowDays": {
-            "description": "Engagement-through attribution window, in days.",
+            "description": "Days; set equal to clickWindowDays.",
             "default": 30,
             "type": "integer",
             "minimum": 0,
             "maximum": 60
           },
           "viewWindowDays": {
-            "description": "View-through attribution window, in days.",
+            "description": "Days; Ads Manager \"Views N days\". Drives ROAS.",
             "default": 1,
             "type": "integer",
             "minimum": 0,
@@ -3518,6 +3518,76 @@
       }
     },
     {
+      "name": "pinterest_get_ad_preview",
+      "title": "pinterest get ad preview",
+      "description": "Show how an existing Pinterest ad looks, from the Pin it promotes. Changes nothing on the ad. Returns the Pin's own image, title, description, link and owner ready to draw, plus Pinterest's preview page (valid for 7 days). Collection ads are not supported by Pinterest. Use it to check ads created paused before activating them.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "adAccountId": {
+            "type": "string",
+            "pattern": "^\\d+$",
+            "description": "Ad account that owns the ad."
+          },
+          "adId": {
+            "type": "string",
+            "pattern": "^\\d+$",
+            "description": "Pinterest ad ID to preview."
+          }
+        },
+        "required": [
+          "adAccountId",
+          "adId"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": {}
+              },
+              {
+                "type": "array",
+                "items": {}
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Original tool result: parsed JSON when the text is JSON, otherwise the text or multiple MCP content blocks. Provider fields depend on the selected query."
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
       "name": "pinterest_prepare_video_upload",
       "title": "pinterest prepare video upload",
       "description": "Register a native Pinterest video upload for a local file or an HTTPS URL and keep its opaque receipt in memory before transferring bytes. Does not create a Pin or ad. Preview, confirm, upload, then check processing.",
@@ -3705,12 +3775,13 @@
             "enum": [
               "AWARENESS",
               "CONSIDERATION",
+              "VIDEO_COMPLETION",
               "SALES",
               "LEADS",
               "WEB_CONVERSION",
               "CATALOG_SALES",
-              "VIDEO_VIEW",
-              "WEB_SESSIONS"
+              "APP_INSTALL",
+              "CTV_CONSIDERATION"
             ],
             "description": "Pinterest campaign objective, subject to account eligibility."
           },
@@ -4835,6 +4906,418 @@
           "adGroupId",
           "pinId",
           "configuration"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": {}
+              },
+              {
+                "type": "array",
+                "items": {}
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Original tool result: parsed JSON when the text is JSON, otherwise the text or multiple MCP content blocks. Provider fields depend on the selected query."
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "pinterest_create_conversion_tag",
+      "title": "pinterest create conversion tag",
+      "description": "Create a Pinterest conversion tag (Pinterest Tag) in the selected advertiser account, to measure website conversions. Returns its tag ID, the public ID the site loads. One tag per website is enough: read pinterest_get_conversion_setup first and reuse an existing one. Installs no website code and sends no event. Preview by default. No automatic mutation retry.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "adAccountId": {
+            "type": "string",
+            "pattern": "^\\d+$",
+            "description": "Selected Pinterest advertiser account that will own it."
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "description": "Exact tag name, for example the website it measures."
+          },
+          "enhancedMatch": {
+            "description": "Automatic enhanced match: true lets the tag read emails on the page and send them hashed. Off unless explicitly wanted.",
+            "default": false,
+            "type": "boolean"
+          },
+          "confirm": {
+            "description": "Only true applies the displayed change. Omit for a local preview.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "adAccountId",
+          "name"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": {}
+              },
+              {
+                "type": "array",
+                "items": {}
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Original tool result: parsed JSON when the text is JSON, otherwise the text or multiple MCP content blocks. Provider fields depend on the selected query."
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "pinterest_create_customer_list",
+      "title": "pinterest create customer list",
+      "description": "Create a Pinterest customer list in the selected account from emails and phone numbers (hashed by the server) or their digests, then turn it into a targetable audience with pinterest_create_audience (CUSTOMER_LIST). Pinterest matches it to Pinterest accounts and needs at least 100 of them to target. Preview by default. No automatic mutation retry.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "adAccountId": {
+            "type": "string",
+            "pattern": "^\\d+$",
+            "description": "Selected Pinterest advertiser account that will own it."
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "description": "Exact name."
+          },
+          "members": {
+            "minItems": 1,
+            "maxItems": 10000,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "email": {
+                  "description": "Email address; the server trims, lowercases and hashes it with SHA-256 before upload.",
+                  "type": "string",
+                  "minLength": 3,
+                  "maxLength": 320
+                },
+                "phone": {
+                  "description": "Phone number in international format with its country code, for example +15555550100; the server normalizes and hashes it.",
+                  "type": "string",
+                  "minLength": 6,
+                  "maxLength": 32
+                },
+                "emailSha256": {
+                  "description": "Or the SHA-256 of the email address, trimmed and lowercased before hashing.",
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                },
+                "phoneSha256": {
+                  "description": "Or the SHA-256 of the phone number as digits only with the country code, no + or spaces, for example 15555550100.",
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                }
+              },
+              "additionalProperties": false
+            },
+            "description": "People of the list, one entry each: plain emails and phones, hashed by the server, or digests you computed. Raw values are never sent or returned. Previews count them without showing a digest."
+          },
+          "confirm": {
+            "description": "Only true applies the displayed change. Omit for a local preview.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "adAccountId",
+          "name",
+          "members"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": {}
+              },
+              {
+                "type": "array",
+                "items": {}
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Original tool result: parsed JSON when the text is JSON, otherwise the text or multiple MCP content blocks. Provider fields depend on the selected query."
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "pinterest_create_audience",
+      "title": "pinterest create audience",
+      "description": "Create a Pinterest audience in the selected account: CUSTOMER_LIST from a customer list, VISITOR from the account's Pinterest Tag events, ENGAGEMENT from people who engaged with its Pins, or ACTALIKE from seed audiences. Pinterest builds it within 48 to 72 hours and targets it once READY (100 people at least). Include it in targeting_spec.AUDIENCE_INCLUDE or exclude it in AUDIENCE_EXCLUDE of an ad group. Preview by default. No automatic mutation retry.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "adAccountId": {
+            "type": "string",
+            "pattern": "^\\d+$",
+            "description": "Selected Pinterest advertiser account that will own it."
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "description": "Exact name."
+          },
+          "audienceType": {
+            "type": "string",
+            "enum": [
+              "CUSTOMER_LIST",
+              "VISITOR",
+              "ENGAGEMENT",
+              "ACTALIKE"
+            ],
+            "description": "Native audience_type. PERSONA audiences are made by Pinterest only."
+          },
+          "rule": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {},
+            "description": "Native rule. CUSTOMER_LIST {\"customer_list_id\"}; VISITOR {\"visitor_source_id\":\"<tag ID>\",\"retention_days\":30,\"event\":\"pagevisit\"}; ENGAGEMENT {\"engagement_type\":\"click\",\"lookback_window\":30}; ACTALIKE {\"seed_id\":[\"<audience ID>\"],\"country\":\"US\",\"percentage\":5}."
+          },
+          "description": {
+            "description": "Optional audience description.",
+            "type": "string",
+            "maxLength": 500
+          },
+          "confirm": {
+            "description": "Only true applies the displayed change. Omit for a local preview.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "adAccountId",
+          "name",
+          "audienceType",
+          "rule"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": {}
+              },
+              {
+                "type": "array",
+                "items": {}
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Original tool result: parsed JSON when the text is JSON, otherwise the text or multiple MCP content blocks. Provider fields depend on the selected query."
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "pinterest_create_keywords",
+      "title": "pinterest create keywords",
+      "description": "Add targeting keywords to an ad group (any match type), or negative keywords to a campaign or the advertiser. Preview by default. No automatic mutation retry. Native API eligibility and scopes still apply.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "adAccountId": {
+            "type": "string",
+            "pattern": "^\\d+$",
+            "description": "Selected Pinterest advertiser account. All requests use this account context."
+          },
+          "level": {
+            "type": "string",
+            "enum": [
+              "ad_group",
+              "campaign",
+              "ad_account"
+            ],
+            "description": "Keyword parent. Campaign and advertiser keywords can only exclude (EXACT_NEGATIVE, PHRASE_NEGATIVE)."
+          },
+          "adGroupId": {
+            "description": "Parent ad group when level is ad_group.",
+            "type": "string",
+            "pattern": "^\\d+$"
+          },
+          "campaignId": {
+            "description": "Parent campaign when level is campaign.",
+            "type": "string",
+            "pattern": "^\\d+$"
+          },
+          "keywords": {
+            "minItems": 1,
+            "maxItems": 200,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 120,
+                  "description": "Keyword text, 120 characters max."
+                },
+                "matchType": {
+                  "type": "string",
+                  "enum": [
+                    "BROAD",
+                    "PHRASE",
+                    "EXACT",
+                    "EXACT_NEGATIVE",
+                    "PHRASE_NEGATIVE"
+                  ],
+                  "description": "Native match type."
+                }
+              },
+              "required": [
+                "value",
+                "matchType"
+              ],
+              "additionalProperties": false
+            },
+            "description": "Keyword phrases to analyze; use the language and market of the intended audience."
+          },
+          "confirm": {
+            "description": "Only true applies the displayed change. Omit for a local preview.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "adAccountId",
+          "level",
+          "keywords"
         ],
         "$schema": "http://json-schema.org/draft-07/schema#"
       },

@@ -1,6 +1,18 @@
 # Source synchronization
 
-Reviewed on 2026-10-23 against getmcpads source revision `3e1c2c8`. The previous review covered revision `41cc1ca`.
+Reviewed on 2026-12-10 against getmcpads source revision `c1b22d03`. The previous review covered revision `3e1c2c8`.
+
+## Synchronized in 2.2.0
+
+- Keyword targeting writes (`pinterest_create_keywords`), conversion tag creation, customer lists with server-side hashing, and CUSTOMER_LIST, VISITOR, ENGAGEMENT and ACTALIKE audiences, with the rule checks Pinterest enforces.
+- `pinterest_get_ad_preview`, which returns the promoted Pin ready to draw and Pinterest's preview page. The page host is returned to the client and never fetched by this server.
+- Reports longer than 185 days split into consecutive jobs, merged totals with recomputed ratios, finished jobs without a file, delivering-campaign ads for AD-level reports, and 250 IDs per synchronous analytics request.
+- Campaign objectives aligned with the v5 schema, LEADS read as SALES for local schema validation only, the wait for video Pin transcoding before ad creation, 4xx write answers reported as rejected, and Pinterest's status and message kept in unknown-outcome errors.
+- Not needed here: the gateway's input parsing wrapper, since the MCP SDK already parses every call in this server.
+
+## Reviewed and left out in 2.2.0
+
+- The campaign duplication, Launcher steps and recipes, dashboard fixes and MCP Apps rendering of ad previews belong to the hosted product.
 
 ## Synchronized in 2.1.0
 
@@ -16,7 +28,7 @@ Reviewed on 2026-10-23 against getmcpads source revision `3e1c2c8`. The previous
 - The rename matrix served by `get_capabilities` is a discovery meta-tool and stays hosted. The rename tools themselves are included.
 - The publisher and legal identity change in `1a77582` is not applied to this repository's notices.
 
-The public server remains self-contained. Hosted billing, workspaces, account-selection storage, creative galleries, Launcher files and frozen media, alerts, Google Sheets exports, client memory and MCP Apps UI are outside this synchronization. Existing standalone protections are retained: the SSRF guard on report downloads, the exclusion of lead records and the default redaction of business member identifiers.
+The public server remains self-contained. Hosted billing, workspaces, account-selection storage, creative galleries, Launcher files and frozen media, alerts, Google Sheets exports, client memory, campaign duplication, dashboards and MCP Apps UI are outside this synchronization. Existing standalone protections are retained: the SSRF guard on report downloads, the exclusion of lead records, the default redaction of business member identifiers, the account allowlist on previews and writes, and preview before every write. Customer-list identifiers are hashed in this process and never returned.
 
 Validation uses synthetic data. No live advertising write is required by the test suite. The generated server-card.json is the source of truth for this revision's tool schemas.
 

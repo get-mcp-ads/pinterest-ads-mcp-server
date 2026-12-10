@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.2.0 - 2026-12-10 - Keywords, audiences, ad previews and long reports
+- Add `pinterest_create_keywords`: targeting keywords on an ad group (any match type) or negative keywords on a campaign or the advertiser. Per-keyword errors are reported as rejected or partial, and created keywords are read back from the parent's list.
+- Add `pinterest_create_conversion_tag`, with automatic enhanced match off unless asked.
+- Add `pinterest_create_customer_list`. Emails and phone numbers are normalized and hashed with SHA-256 by the server, or given as digests; previews only count people.
+- Add `pinterest_create_audience` for CUSTOMER_LIST, VISITOR, ENGAGEMENT and ACTALIKE audiences. Each source is checked in the selected account first, and rule shapes Pinterest refuses (a list of tag IDs, `retention_days` on engagement audiences) are refused before any request.
+- Add the read tool `pinterest_get_ad_preview`: the Pin an ad promotes, ready to draw, and Pinterest's 7-day preview page.
+- `pinterest_run_report` splits periods longer than 185 days into consecutive jobs, merges TOTAL rows per entity and returns `totals` across every row, with ROAS, CTR, CPC and CPM recomputed from summed values. A resumable job (`waitForReport: false` or `reportToken`) longer than 185 days is refused with a clear message. A finished job without a file returns no rows and says so.
+- An AD-level report without `entityIds` reads only the ads of campaigns that delivered in the period, in any status, and synchronous analytics take 250 IDs a request instead of 100.
+- `pinterest_create_campaign` accepts VIDEO_COMPLETION, APP_INSTALL and CTV_CONSIDERATION, and LEADS now passes local validation. VIDEO_VIEW and WEB_SESSIONS are no longer offered: they are deprecated and the v5 schema already refused them.
+- `pinterest_create_ad` waits, up to six reads, for a fresh video Pin to be transcoded before its single creation request.
+- A 4xx answer to a confirmed write is reported as `outcome: "rejected"` instead of `not_applied`. An unknown outcome after a 5xx now carries Pinterest's status and message.
+- Expose 30 read tools and 34 write tools.
+
 ## 2.1.2 - 2026-11-08 - Maintainer metadata update
 - List the getmcpads team as maintainer in `package.json`, the README and `SOURCE_SYNC.md`.
 - No change to tools, parameters, descriptions or runtime behaviour.

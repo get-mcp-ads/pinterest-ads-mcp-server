@@ -163,12 +163,13 @@ export class PinterestClient {
     return this.request(`/ad_accounts/${adAccountId}`);
   }
 
-  async getCampaigns(adAccountId: string, bookmark?: string): Promise<PinterestListResponse<PinterestCampaign>> {
-    return this.requestWithParams(`/ad_accounts/${adAccountId}/campaigns`, { page_size: 250, bookmark });
+  async getCampaigns(adAccountId: string, bookmark?: string, entityStatuses?: string[]): Promise<PinterestListResponse<PinterestCampaign>> {
+    return this.requestWithParams(`/ad_accounts/${adAccountId}/campaigns`, { page_size: 250, bookmark, entity_statuses: entityStatuses });
   }
 
-  async getAllCampaigns(adAccountId: string): Promise<PinterestCampaign[]> {
-    return this.paginate((bookmark) => this.getCampaigns(adAccountId, bookmark));
+  /** Without entityStatuses, Pinterest lists ACTIVE and PAUSED campaigns only. */
+  async getAllCampaigns(adAccountId: string, entityStatuses?: string[]): Promise<PinterestCampaign[]> {
+    return this.paginate((bookmark) => this.getCampaigns(adAccountId, bookmark, entityStatuses));
   }
 
   async getAdGroups(adAccountId: string, options: { campaignIds?: string[]; bookmark?: string } = {}): Promise<PinterestListResponse<PinterestAdGroup>> {
@@ -183,16 +184,17 @@ export class PinterestClient {
     return this.paginate((bookmark) => this.getAdGroups(adAccountId, { ...options, bookmark }));
   }
 
-  async getAds(adAccountId: string, options: { campaignIds?: string[]; adGroupIds?: string[]; bookmark?: string } = {}): Promise<PinterestListResponse<PinterestAd>> {
+  async getAds(adAccountId: string, options: { campaignIds?: string[]; adGroupIds?: string[]; entityStatuses?: string[]; bookmark?: string } = {}): Promise<PinterestListResponse<PinterestAd>> {
     return this.requestWithParams(`/ad_accounts/${adAccountId}/ads`, {
       page_size: 250,
       campaign_ids: options.campaignIds,
       ad_group_ids: options.adGroupIds,
+      entity_statuses: options.entityStatuses,
       bookmark: options.bookmark,
     });
   }
 
-  async getAllAds(adAccountId: string, options: { campaignIds?: string[]; adGroupIds?: string[] } = {}): Promise<PinterestAd[]> {
+  async getAllAds(adAccountId: string, options: { campaignIds?: string[]; adGroupIds?: string[]; entityStatuses?: string[] } = {}): Promise<PinterestAd[]> {
     return this.paginate((bookmark) => this.getAds(adAccountId, { ...options, bookmark }));
   }
 
@@ -379,7 +381,11 @@ export class PinterestClient {
     }
     if (response.status === 204) return {};
     const data = await readBoundedJson<Record<string, unknown> | null>(response, MAX_API_RESPONSE_BYTES).catch(() => null);
-    if (!data || response.status >= 500) throw new Error("Pinterest mutation outcome unknown. Read the account before retrying.");
+    // Pinterest's status and message stay in the error, so a repeated 5xx on one format can be diagnosed.
+    if (!data || response.status >= 500) {
+      const detail = typeof data?.message === "string" ? `: ${data.message.replaceAll(token, "[redacted]").slice(0, 300)}` : "";
+      throw new Error(`Pinterest mutation outcome unknown (HTTP ${response.status}${detail}). Read the account before retrying.`);
+    }
     if (!response.ok) throw new Error(`Pinterest HTTP ${response.status}: ${String(data.message ?? "mutation rejected").replaceAll(token, "[redacted]").slice(0,500)}`);
     return data;
   }

@@ -22,22 +22,32 @@ Explore reporting, audiences, catalogs and native campaign operations from your 
 
 The film shows hosted getmcpads with sample data. Its MCP Apps, from creative galleries and alerts to Google Sheets exports and bulk launches, belong to the hosted product. This repository provides the standalone native API tools.
 
-**29 read tools** · **30 write tools**, disabled by default.
+**30 read tools** · **34 write tools**, disabled by default.
 
 Run locally with your own platform credentials and a client that supports stdio MCP, such as Claude Desktop, Claude Code or Cursor. Your requests go directly to the platform. For managed connections, including supported ChatGPT setups, use the hosted option.
 
 ## What's new
 
 <!-- release-history:start -->
-**[v2.1.2: Maintainer metadata update](https://github.com/get-mcp-ads/pinterest-ads-mcp-server/releases/tag/v2.1.2) · November 8, 2026**
+**[v2.2.0: Keywords, audiences, ad previews and long reports](https://github.com/get-mcp-ads/pinterest-ads-mcp-server/releases/tag/v2.2.0) · December 10, 2026**
 
-- List the getmcpads team as maintainer in `package.json`, the README and `SOURCE_SYNC.md`.
-- No change to tools, parameters, descriptions or runtime behaviour.
+- Add `pinterest_create_keywords`: targeting keywords on an ad group (any match type) or negative keywords on a campaign or the advertiser. Per-keyword errors are reported as rejected or partial, and created keywords are read back from the parent's list.
+- Add `pinterest_create_conversion_tag`, with automatic enhanced match off unless asked.
+- Add `pinterest_create_customer_list`. Emails and phone numbers are normalized and hashed with SHA-256 by the server, or given as digests; previews only count people.
+- Add `pinterest_create_audience` for CUSTOMER_LIST, VISITOR, ENGAGEMENT and ACTALIKE audiences. Each source is checked in the selected account first, and rule shapes Pinterest refuses (a list of tag IDs, `retention_days` on engagement audiences) are refused before any request.
+- Add the read tool `pinterest_get_ad_preview`: the Pin an ad promotes, ready to draw, and Pinterest's 7-day preview page.
+- `pinterest_run_report` splits periods longer than 185 days into consecutive jobs, merges TOTAL rows per entity and returns `totals` across every row, with ROAS, CTR, CPC and CPM recomputed from summed values. A resumable job (`waitForReport: false` or `reportToken`) longer than 185 days is refused with a clear message. A finished job without a file returns no rows and says so.
+- An AD-level report without `entityIds` reads only the ads of campaigns that delivered in the period, in any status, and synchronous analytics take 250 IDs a request instead of 100.
+- `pinterest_create_campaign` accepts VIDEO_COMPLETION, APP_INSTALL and CTV_CONSIDERATION, and LEADS now passes local validation. VIDEO_VIEW and WEB_SESSIONS are no longer offered: they are deprecated and the v5 schema already refused them.
+- `pinterest_create_ad` waits, up to six reads, for a fresh video Pin to be transcoded before its single creation request.
+- A 4xx answer to a confirmed write is reported as `outcome: "rejected"` instead of `not_applied`. An unknown outcome after a 5xx now carries Pinterest's status and message.
+- Expose 30 read tools and 34 write tools.
 
 **Earlier releases**
 
 | Version | Date | Highlights |
 | --- | --- | --- |
+| 2.1.2 | November 8, 2026 | Maintainer metadata update |
 | 2.1.1 | October 26, 2026 | Zod 4 security update |
 | 2.1.0 | October 23, 2026 | Rename tools and native video uploads |
 | 2.0.1 | September 23, 2026 | Public repository restored |
@@ -84,8 +94,8 @@ Configure your MCP client to run `node` with the absolute path to `dist/cli.js` 
 
 | | |
 |---|---|
-| **29 read tools** | Reporting, campaigns and ad groups, audiences, targeting, keywords, conversions, catalogs, business assets, billing, Pins, trends and video processing status |
-| **30 write tools** | Off by default. Create paused campaigns, ad groups and ads, and change their status, budgets, settings and names. Upload videos and manage boards, Pins and catalogs. Each one **previews before it applies** |
+| **30 read tools** | Reporting, campaigns and ad groups, ad previews, audiences, targeting, keywords, conversions, catalogs, business assets, billing, Pins, trends and video processing status |
+| **34 write tools** | Off by default. Create paused campaigns, ad groups and ads, and change their status, budgets, settings and names. Add keywords, conversion tags, customer lists and audiences. Upload videos and manage boards, Pins and catalogs. Each one **previews before it applies** |
 | **7 resources** | Live catalogues the model can read: reporting columns, attribution windows, creative assets, catalog reporting, surface map, recipes |
 | **Organic alongside paid** | Pin analytics and trends, not just the ad account |
 | **Privacy by construction** | Lead records are not exposed at all, and member identifiers are redacted by default |
@@ -195,7 +205,7 @@ npm start
 | `PINTEREST_APP_SECRET` | none | App secret, needed for refresh |
 | `PINTEREST_AD_ACCOUNT_IDS` | none | Recommended. Comma-separated ad account IDs the server may use. When set, requests that name another account are refused. Version 3.0.0 will require it |
 | `PINTEREST_AD_ACCOUNT_ID` | none | Optional default, saves passing it on every call. When `PINTEREST_AD_ACCOUNT_IDS` is set, it must be one of those accounts |
-| `PINTEREST_ENABLE_WRITES` | *unset* | Set to `true` to register the 30 write tools. `1`, `yes` and `on` also work and are deprecated. An unrecognized value stops the server |
+| `PINTEREST_ENABLE_WRITES` | *unset* | Set to `true` to register the 34 write tools. `1`, `yes` and `on` also work and are deprecated. An unrecognized value stops the server |
 | `PINTEREST_ENVIRONMENT` | `production` | `production` or `sandbox`, with credentials issued for that environment |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 
@@ -258,7 +268,7 @@ Two further guardrails:
 Every tool is listed below. See [server-card.json](server-card.json) for complete parameter and output schemas.
 
 <details>
-<summary><b>29 read tools</b></summary>
+<summary><b>30 read tools</b></summary>
 
 | Tool | Purpose |
 | --- | --- |
@@ -291,11 +301,12 @@ Every tool is listed below. See [server-card.json](server-card.json) for complet
 | `pinterest_get_trends` | Read Pinterest Trends: top growing/monthly/yearly/seasonal keywords by supported region, growing product categories, product-category details, featured topics, or editorial articles. |
 | `pinterest_get_platform_resources` | Read Pinterest platform metadata and readiness resources: supported ad-account countries, delivery metric definitions, metrics readiness, lead-form questions, media upload metadata, commerce integration metadata, or the authenticated user account. |
 | `pinterest_get_video_upload` | Read processing status for this advertiser-bound uploaded video. Only ready:true permits video Pin creation. |
+| `pinterest_get_ad_preview` | Show how an existing Pinterest ad looks, from the Pin it promotes. |
 
 </details>
 
 <details>
-<summary><b>30 write tools</b></summary>
+<summary><b>34 write tools</b></summary>
 
 Disabled by default. Calls preview unless explicitly confirmed. Check the configuration and exact schema before use.
 
@@ -315,6 +326,7 @@ Disabled by default. Calls preview unless explicitly confirmed. Check the config
 | `pinterest_rename_ad` | Rename one ad. The name is the only thing that changes. |
 | `pinterest_create_adgroup` | Create a PAUSED ad group with explicit native bidding, targeting, budget and schedule. |
 | `pinterest_create_ad` | Create a PAUSED ad from an accessible Pin. |
+| `pinterest_create_keywords` | Add targeting keywords to an ad group (any match type), or negative keywords to a campaign or the advertiser. |
 | `pinterest_create_product_group_promotion` | Create a PAUSED shopping or collections promotion from a catalog product group. |
 | `pinterest_update_product_group_promotion` | Update a catalog product group promotion. |
 | `pinterest_create_collection_ad` | Create a PAUSED collection with an explicitly selected image/video hero Pin and an accessible catalog product group. |
@@ -331,6 +343,9 @@ Disabled by default. Calls preview unless explicitly confirmed. Check the config
 | `pinterest_create_product_group` | Create /catalogs/product_groups in the selected advertiser context. |
 | `pinterest_update_product_group` | Update /catalogs/product_groups in the selected advertiser context. |
 | `pinterest_batch_catalog_items` | Submit native CREATE/UPDATE/UPSERT/DELETE catalog item operations. |
+| `pinterest_create_conversion_tag` | Create a Pinterest conversion tag (Pinterest Tag) in the selected advertiser account, to measure website conversions. |
+| `pinterest_create_customer_list` | Create a Pinterest customer list from emails and phone numbers, hashed by the server, or their digests. |
+| `pinterest_create_audience` | Create a customer list, visitor, engagement or actalike audience in the selected account. |
 
 </details>
 

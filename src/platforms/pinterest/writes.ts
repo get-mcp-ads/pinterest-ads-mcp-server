@@ -1,12 +1,13 @@
 /** Copyright 2026 getmcpads. SPDX-License-Identifier: Apache-2.0 */
 import { redactPinterestSecrets } from "./privacy.js";
 import { z } from "zod";
-import { pinterestEffectiveGroup, validatePinterestSettings, validatePinterestGroupBudget, validatePinterestPerformanceSettings } from "./settings.js";
+import { pinterestEffectiveGroup, pinterestSchemaPayload, validatePinterestSettings, validatePinterestGroupBudget, validatePinterestPerformanceSettings } from "./settings.js";
 import type { ToolShape } from "../../tool-quality.js";
 import { PinterestClient } from "./client.js";
 import type { PinterestConfig } from "../../config.js";
 import { toMicroCurrency } from "../../core/money.js";
 import { registerPinterestVideoUploads } from "./video-upload.js";
+import { customerMembers, memberCounts, toDigests } from "./customer-members.js";
 import * as validators from "./generated/pinterest/validators.js";
 import schemas from "./generated/pinterest/write-schemas.json";
 
@@ -35,6 +36,12 @@ const confirm = z
     "Only true applies the displayed change. Omit for a local preview.",
   );
 const amount = z.number().positive().max(1_000_000);
+/** Bounded wait for a fresh video Pin to be transcoded before its ad is created. */
+const PIN_TRANSCODE_POLLS = 6;
+export const pinTranscodeWait = { ms: 5_000 };
+/** A 4xx answer to the mutation itself is Pinterest refusing it: nothing was created, unlike a timeout or a 5xx. */
+const failureOutcome = (message: string, posted = true) =>
+  !posted ? "not_applied" : message.includes("outcome unknown") ? "unknown" : /^Pinterest HTTP 4\d\d:/.test(message) ? "rejected" : "not_applied";
 const out = (data: unknown, isError = false, redact = true) => ({
   ...(isError ? { isError: true } : {}),
   content: [
@@ -54,6 +61,7 @@ export const PINTEREST_EXTENDED_WRITES = new Set([
   "pinterest_create_adgroup",
   "pinterest_update_adgroup_configuration",
   "pinterest_create_ad",
+  "pinterest_create_keywords",
   "pinterest_create_collection_ad",
   "pinterest_update_ad",
   "pinterest_update_ad_status",
@@ -72,6 +80,9 @@ export const PINTEREST_EXTENDED_WRITES = new Set([
   "pinterest_create_product_group",
   "pinterest_update_product_group",
   "pinterest_batch_catalog_items",
+  "pinterest_create_conversion_tag",
+  "pinterest_create_customer_list",
+  "pinterest_create_audience",
 ]);
 function safe(value: unknown, depth = 0): void {
   if (depth > 25) throw new Error("Specification too deeply nested.");
@@ -89,7 +100,7 @@ function safe(value: unknown, depth = 0): void {
 function validate(name: keyof typeof validators, payload: Row) {
   safe(payload);
   const validator = validators[name];
-  if (!validator(payload))
+  if (!validator(pinterestSchemaPayload(payload)))
     throw new Error(
       "Invalid Pinterest " +
         name +
@@ -367,9 +378,7 @@ export function registerPinterestWrites(
             {
               applied: false,
               error: message,
-              outcome: message.includes("outcome unknown")
-                ? "unknown"
-                : "not_applied",
+              outcome: failureOutcome(message),
               retrySafe: false,
               ...(restricted || missingScopes
                 ? {
@@ -396,21 +405,249 @@ export function registerPinterestWrites(
   };
   const userPath = (a: Row, path: string) =>
     `${path}?ad_account_id=${a.adAccountId}`;
+  const preview = (name: string, a: Row, path: string, payload: Row) =>
+    out({ applied: false, action: name, environment: config.environment ?? "production", adAccountId: a.adAccountId, method: "POST", path, payload, validation: { local: true, pinterest: false } });
+  const failed = (message: string, posted: boolean) =>
+    out({ applied: false, error: message, outcome: failureOutcome(message, posted), retrySafe: false }, true);
+
+  // Conversion tags, customer lists, audiences and keywords are not in the pinned
+  // write schemas: their fields follow the official v5 reference and are checked here.
+  function registerKeywordAndAudienceWrites() {
+    const accountId = id.describe("Selected Pinterest advertiser account that will own it.");
+    const tagShape = {
+      adAccountId: accountId,
+      name: z.string().trim().min(1).max(255).describe("Exact tag name, for example the website it measures."),
+      enhancedMatch: z.boolean().prefault(false).describe("Automatic enhanced match: true lets the tag read emails on the page and send them hashed. Off unless explicitly wanted."),
+      confirm,
+    };
+    c.tool(
+      "pinterest_create_conversion_tag",
+      "Create a Pinterest conversion tag (Pinterest Tag) in the selected advertiser account, to measure website conversions. Returns its tag ID, " +
+        "the public ID the site loads. One tag per website is enough: read pinterest_get_conversion_setup first and reuse an existing one. " +
+        "Installs no website code and sends no event. Preview by default. No automatic mutation retry.",
+      tagShape,
+      async (raw) => {
+        let posted = false;
+        try {
+          const a = z.object(tagShape).strict().parse(raw);
+          api.assertAllowedRequest(adPath(a, ""));
+          const path = adPath(a, "conversion_tags");
+          const payload = { name: a.name, aem_enabled: a.enhancedMatch, aem_fnln_enabled: false, aem_ph_enabled: false, aem_ge_enabled: false, aem_db_enabled: false, aem_loc_enabled: false, aem_external_id_enabled: false };
+          if (!a.confirm) return preview("pinterest_create_conversion_tag", a, path, payload);
+          if (config.environment === "sandbox") throw new Error("Pinterest Sandbox does not support conversion tags.");
+          await api.getAdAccount(a.adAccountId);
+          posted = true;
+          const result = (await api.mutate(path, "POST", payload)) as Row;
+          if (!result.id) {
+            return out({ action: "pinterest_create_conversion_tag", applied: false, outcome: "unknown", retrySafe: false, error: "Pinterest answered without a tag ID. Read the account's conversion tags before retrying.", result }, true);
+          }
+          let verification: Row;
+          try {
+            const tag = (await api.getResource(`${path}/${result.id}`, {})) as Row;
+            verification = { confirmed: String(tag.id) === String(result.id) && tag.name === a.name && (tag.ad_account_id === undefined || String(tag.ad_account_id) === a.adAccountId), status: tag.status };
+          } catch {
+            verification = { confirmed: false, reason: "Readback unavailable. Keep this tag ID; do not recreate it." };
+          }
+          return out({ action: "pinterest_create_conversion_tag", applied: true, tagId: String(result.id), status: result.status, enhancedMatchStatus: result.enhanced_match_status, verification });
+        } catch (e) {
+          return failed((e as Error).message, posted);
+        }
+      },
+    );
+
+    const audienceWrite = (
+      name: string,
+      description: string,
+      shape: ToolShape,
+      build: (a: Row) => { entity: "customer_lists" | "audiences"; payload: Row; preview: Row; scope?: () => Promise<unknown>; expect: (row: Row) => boolean },
+    ) => {
+      const schema = z.object({ adAccountId: accountId, ...shape, confirm }).strict();
+      c.tool(name, description + " Preview by default. No automatic mutation retry.", schema.shape, async (raw) => {
+        let posted = false;
+        try {
+          const a = schema.parse(raw);
+          api.assertAllowedRequest(adPath(a, ""));
+          const p = build(a);
+          safe(p.payload);
+          const path = adPath(a, p.entity);
+          if (!a.confirm) return preview(name, a, path, p.preview);
+          await api.getAdAccount(a.adAccountId);
+          await p.scope?.();
+          posted = true;
+          const result = (await api.mutate(path, "POST", p.payload)) as Row;
+          if (!result.id) {
+            return out({ action: name, applied: false, outcome: "unknown", retrySafe: false, error: "Pinterest answered without an ID. Read the account audiences before retrying.", result }, true);
+          }
+          let verification: Row;
+          try {
+            const row = (await api.getResource(`${path}/${result.id}`, {})) as Row;
+            verification = { confirmed: String(row.id) === String(result.id) && p.expect(row) && (row.ad_account_id === undefined || String(row.ad_account_id) === a.adAccountId), status: row.status, size: row.size ?? null };
+          } catch {
+            verification = { confirmed: false, reason: "Readback unavailable. Keep this ID; do not recreate it." };
+          }
+          return out({ action: name, applied: true, id: String(result.id), status: result.status, result, verification });
+        } catch (e) {
+          return failed((e as Error).message, posted);
+        }
+      });
+    };
+    const listName = z.string().trim().min(1).max(255).describe("Exact name.");
+    audienceWrite(
+      "pinterest_create_customer_list",
+      "Create a Pinterest customer list in the selected account from emails and phone numbers (hashed by the server) or their digests, then turn " +
+        "it into a targetable audience with pinterest_create_audience (CUSTOMER_LIST). Pinterest matches it to Pinterest accounts and needs at least 100 of them to target.",
+      { name: listName, members: customerMembers },
+      (a) => {
+        const people = toDigests(a.members);
+        // records takes one identifier type; phones need the multi-field rows.
+        const payload = people.some((m) => m.phoneSha256)
+          ? { name: a.name, records_v2: people.map((m) => ({ ...(m.emailSha256 ? { email: m.emailSha256 } : {}), ...(m.phoneSha256 ? { hashed_phone_number: m.phoneSha256 } : {}) })) }
+          : { name: a.name, records: people.map((m) => m.emailSha256).join(","), list_type: "EMAIL" };
+        return { entity: "customer_lists", payload, preview: { name: a.name, format: "records_v2" in payload ? "records_v2" : "records EMAIL", ...memberCounts(people) }, expect: (row) => row.name === a.name };
+      },
+    );
+    audienceWrite(
+      "pinterest_create_audience",
+      "Create a Pinterest audience in the selected account: CUSTOMER_LIST from a customer list, VISITOR from the account's Pinterest Tag events, " +
+        "ENGAGEMENT from people who engaged with its Pins, or ACTALIKE from seed audiences. Pinterest builds it within 48 to 72 hours and targets it " +
+        "once READY (100 people at least). Include it in targeting_spec.AUDIENCE_INCLUDE or exclude it in AUDIENCE_EXCLUDE of an ad group.",
+      {
+        name: listName,
+        audienceType: z.enum(["CUSTOMER_LIST", "VISITOR", "ENGAGEMENT", "ACTALIKE"]).describe("Native audience_type. PERSONA audiences are made by Pinterest only."),
+        rule: z
+          .record(z.string(), z.unknown())
+          .describe('Native rule. CUSTOMER_LIST {"customer_list_id"}; VISITOR {"visitor_source_id":"<tag ID>","retention_days":30,"event":"pagevisit"}; ENGAGEMENT {"engagement_type":"click","lookback_window":30}; ACTALIKE {"seed_id":["<audience ID>"],"country":"US","percentage":5}.'),
+        description: z.string().trim().max(500).optional().describe("Optional audience description."),
+      },
+      (a) => {
+        const rule = a.rule as Row;
+        const ids = (value: unknown) => [value].flat().filter((v) => v !== undefined && v !== null).map(String);
+        const numeric = (values: string[]) => values.length > 0 && values.every((v) => /^\d+$/.test(v));
+        const tags = ids(rule.visitor_source_id), seeds = ids(rule.seed_id);
+        if (a.audienceType === "CUSTOMER_LIST" && !numeric(ids(rule.customer_list_id))) throw new Error("A CUSTOMER_LIST audience needs rule.customer_list_id from pinterest_create_customer_list.");
+        if (a.audienceType === "VISITOR" && !numeric(tags)) throw new Error("A VISITOR audience needs rule.visitor_source_id: the Pinterest Tag (conversion tag) ID of this account.");
+        // Pinterest refuses a list of tag IDs, and retention_days on engagement audiences (lookback_window instead).
+        if (a.audienceType === "VISITOR" && typeof rule.visitor_source_id !== "string") throw new Error("Pinterest takes rule.visitor_source_id as one tag ID string, not a list.");
+        if (a.audienceType === "ENGAGEMENT" && rule.retention_days !== undefined) throw new Error("Engagement audiences use rule.lookback_window; Pinterest refuses retention_days for them.");
+        if (a.audienceType === "ACTALIKE" && (!numeric(seeds) || !/^[A-Z]{2}$/.test(String(rule.country ?? "")) || !(Number(rule.percentage) >= 1 && Number(rule.percentage) <= 10))) {
+          throw new Error("An ACTALIKE audience needs rule.seed_id (audiences of this account), rule.country and rule.percentage from 1 to 10.");
+        }
+        if (a.audienceType === "ENGAGEMENT" && !Object.keys(rule).length) throw new Error("An ENGAGEMENT audience needs its native rule.");
+        if (rule.retention_days !== undefined && !(Number.isInteger(Number(rule.retention_days)) && Number(rule.retention_days) >= 1 && Number(rule.retention_days) <= 540)) throw new Error("retention_days ranges from 1 to 540.");
+        const payload = { ad_account_id: a.adAccountId, name: a.name, audience_type: a.audienceType, rule, ...(a.description ? { description: a.description } : {}) };
+        return {
+          entity: "audiences",
+          payload,
+          preview: payload,
+          // Every source must belong to the selected account.
+          scope: async () => {
+            if (a.audienceType === "CUSTOMER_LIST") await owned(a, "customer_lists", String(rule.customer_list_id));
+            if (a.audienceType === "VISITOR") for (const tag of tags) await owned(a, "conversion_tags", tag);
+            if (a.audienceType === "ACTALIKE") for (const seed of seeds) await owned(a, "audiences", seed);
+          },
+          expect: (row) => row.name === a.name && row.audience_type === a.audienceType,
+        };
+      },
+    );
+
+    // Keyword targeting (POST /ad_accounts/{id}/keywords). Pinterest accepts every match type on an
+    // ad group, and only the _NEGATIVE ones on a campaign or the advertiser. The answer lists the
+    // created keywords and per-item errors, both with HTTP 200.
+    const keywordSchema = z
+      .object({
+        adAccountId: id.describe("Selected Pinterest advertiser account. All requests use this account context."),
+        level: z.enum(["ad_group", "campaign", "ad_account"]).describe("Keyword parent. Campaign and advertiser keywords can only exclude (EXACT_NEGATIVE, PHRASE_NEGATIVE)."),
+        adGroupId: id.optional().describe("Parent ad group when level is ad_group."),
+        campaignId: id.optional().describe("Parent campaign when level is campaign."),
+        keywords: z
+          .array(
+            z
+              .object({
+                value: z.string().trim().min(1).max(120).describe("Keyword text, 120 characters max."),
+                matchType: z.enum(["BROAD", "PHRASE", "EXACT", "EXACT_NEGATIVE", "PHRASE_NEGATIVE"]).describe("Native match type."),
+              })
+              .strict(),
+          )
+          .min(1)
+          .max(200),
+        confirm,
+      })
+      .strict();
+    c.tool(
+      "pinterest_create_keywords",
+      "Add targeting keywords to an ad group (any match type), or negative keywords to a campaign or the advertiser. Preview by default. " +
+        "No automatic mutation retry. Native API eligibility and scopes still apply.",
+      keywordSchema.shape,
+      async (raw) => {
+        let posted = false;
+        try {
+          const a = keywordSchema.parse(raw);
+          api.assertAllowedRequest(adPath(a, ""));
+          const parentId = a.level === "ad_group" ? a.adGroupId : a.level === "campaign" ? a.campaignId : a.adAccountId;
+          if (!parentId || (a.level !== "ad_group" && a.adGroupId) || (a.level !== "campaign" && a.campaignId)) {
+            throw new Error("Give exactly the parent ID of the chosen level: adGroupId for ad_group, campaignId for campaign, none for ad_account.");
+          }
+          if (a.level !== "ad_group" && a.keywords.some((k) => !k.matchType.endsWith("_NEGATIVE"))) {
+            throw new Error("Campaign and advertiser keywords can only exclude: use EXACT_NEGATIVE or PHRASE_NEGATIVE, or add them to an ad group.");
+          }
+          const seen = new Set(a.keywords.map((k) => `${k.matchType}\u0000${k.value.toLowerCase()}`));
+          if (seen.size !== a.keywords.length) throw new Error("Each keyword and match type may appear only once.");
+          const path = adPath(a, "keywords");
+          const payload = { parent_id: parentId, keywords: a.keywords.map((k) => ({ value: k.value, match_type: k.matchType })) };
+          if (!a.confirm) return preview("pinterest_create_keywords", a, path, payload);
+          await api.getAdAccount(a.adAccountId);
+          if (a.level === "ad_group") await owned(a, "ad_groups", parentId);
+          if (a.level === "campaign") await owned(a, "campaigns", parentId);
+          posted = true;
+          const result = (await api.mutate(path, "POST", payload)) as Row;
+          const created = Array.isArray(result.keywords) ? (result.keywords as Row[]) : [];
+          const errors = Array.isArray(result.errors) ? (result.errors as Row[]) : [];
+          if (!created.length && !errors.length) {
+            return out({ action: "pinterest_create_keywords", applied: false, outcome: "unknown", retrySafe: false, error: "Pinterest keyword outcome unknown: no keyword and no error returned. Read the parent's keywords before retrying.", result }, true);
+          }
+          if (errors.length) return out({ action: "pinterest_create_keywords", applied: created.length ? "partial" : false, outcome: created.length ? "partial" : "rejected", retrySafe: false, result }, true);
+          // Exact readback through the parent's own keyword list.
+          let verification: Row;
+          try {
+            const found: Row[] = [];
+            let bookmark: string | undefined;
+            for (let page = 0; page < 10; page++) {
+              const listed = (await api.getResource(path, { ...(a.level === "ad_group" ? { ad_group_id: parentId } : a.level === "campaign" ? { campaign_id: parentId } : {}), page_size: 250, ...(bookmark ? { bookmark } : {}) })) as Row;
+              found.push(...(Array.isArray(listed.items) ? listed.items : []));
+              if (typeof listed.bookmark !== "string" || !listed.bookmark) break;
+              bookmark = listed.bookmark;
+            }
+            const differences = payload.keywords
+              .filter((k) => !found.some((f) => String(f.parent_id) === parentId && f.value === k.value && f.match_type === k.match_type && f.archived !== true && created.some((n) => String(n.id) === String(f.id))))
+              .map((k) => `${k.match_type}:${k.value}`);
+            verification = { confirmed: differences.length === 0 && created.length === payload.keywords.length, method: "exact_parent_keyword_list", ids: created.map((k) => String(k.id)), differences };
+          } catch {
+            verification = { confirmed: false, ids: created.map((k) => String(k.id)), reason: "Readback unavailable. Keep this receipt; do not add the keywords again." };
+          }
+          return out({ action: "pinterest_create_keywords", environment: config.environment ?? "production", applied: true, outcome: "applied", result, verification });
+        } catch (e) {
+          return failed((e as Error).message, posted);
+        }
+      },
+    );
+  }
   register(
     "pinterest_create_campaign",
     "Create a PAUSED campaign. Monetary convenience fields use the account currency. Campaign Budget Optimization defaults to true; non-CBO eligibility is account-specific.",
     {
       name: z.string().min(1).describe("Campaign name."),
       objective: z
+        // VIDEO_VIEW and WEB_SESSIONS are deprecated and absent from the v5 schema; VIDEO_COMPLETION replaces the former.
         .enum([
           "AWARENESS",
           "CONSIDERATION",
+          "VIDEO_COMPLETION",
           "SALES",
           "LEADS",
           "WEB_CONVERSION",
           "CATALOG_SALES",
-          "VIDEO_VIEW",
-          "WEB_SESSIONS",
+          "APP_INSTALL",
+          "CTV_CONSIDERATION",
         ])
         .describe(
           "Pinterest campaign objective, subject to account eligibility.",
@@ -638,12 +875,18 @@ export function registerPinterestWrites(
       scope: async () => {
         const group = await owned(a, "ad_groups", a.adGroupId) as Row;
         if (group.campaign_id) validatePinterestPerformanceSettings('ad', a.configuration, await owned(a, "campaigns", group.campaign_id) as Row);
-        await api.getResource(`/pins/${a.pinId}`, {
-          ad_account_id: a.adAccountId,
-        });
+        const readPin = async () => (await api.getResource(`/pins/${a.pinId}`, { ad_account_id: a.adAccountId })) as Row;
+        // A new video Pin has no duration until Pinterest has transcoded it, and an ad
+        // on it is refused until then. Wait before the single POST; nothing is sent twice.
+        let pin = await readPin();
+        for (let i = 0; i < PIN_TRANSCODE_POLLS && pin.media?.media_type === "video" && pin.media.duration == null; i++) {
+          await new Promise((resolve) => setTimeout(resolve, pinTranscodeWait.ms));
+          pin = await readPin();
+        }
       },
     }),
   );
+  registerKeywordAndAudienceWrites();
   for (const creating of [true, false]) {
     register(
       creating

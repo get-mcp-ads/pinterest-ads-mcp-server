@@ -96,6 +96,7 @@ export function registerPinterestResources(server: McpServer, enableWrites = fal
           "pinterest_get_audiences",
           "pinterest_get_audience_insights",
           "pinterest_estimate_delivery",
+          "pinterest_get_ad_preview",
           "pinterest_get_conversion_setup",
           "pinterest_get_catalog_diagnostics",
           "pinterest_run_specialized_export",

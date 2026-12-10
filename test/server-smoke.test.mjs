@@ -41,7 +41,7 @@ test("Pinterest Ads MCP exposes core tools and resources over stdio", async () =
     const tools = await client.listTools(undefined, { timeout: 15000 });
     const toolNames = tools.tools.map((tool) => tool.name);
 
-    assert.equal(toolNames.length, 29);
+    assert.equal(toolNames.length, 30);
 
     for (const name of [
       "pinterest_health_check",

@@ -9,6 +9,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { PinterestConfig } from "../../config.js";
 import { formatMcpToolError, PinterestMcpError } from "../../core/errors.js";
 import { PinterestClient } from "./client.js";
+import { ASYNC_REPORT_MAX_DAYS, mergeTotalRows, ratioDependencies, reportChunks, reportTotals, stripColumns } from "./report-merge.js";
 import type {
   PinterestAd,
   PinterestAdGroup,
@@ -81,6 +82,10 @@ const defaultProductItemColumns = [
   ...defaultReportColumns,
   "TOTAL_ADD_TO_CART",
 ];
+
+const CLICK_WINDOW_DESCRIPTION = "Days; Ads Manager \"Clicks N days\".";
+const ENGAGEMENT_WINDOW_DESCRIPTION = "Days; set equal to clickWindowDays.";
+const VIEW_WINDOW_DESCRIPTION = "Days; Ads Manager \"Views N days\". Drives ROAS.";
 
 export function registerPinterestTools(server: McpServer, config: PinterestConfig): void {
   const client = new PinterestClient(config);
@@ -221,7 +226,7 @@ export function registerPinterestTools(server: McpServer, config: PinterestConfi
 
   server.tool(
     "pinterest_run_report",
-    "Run a read-only Pinterest Ads report. Auto-routes old/wide or explicit async requests through Pinterest async reports. Uses raw Pinterest reporting column names.",
+    "Run a read-only Pinterest Ads report. Old/wide requests run async, split by 185 days. Totals recompute ratios. Uses raw Pinterest column names.",
     {
       adAccountId: z.string().optional(),
       level: levelSchema.prefault("CAMPAIGN"),
@@ -236,9 +241,9 @@ export function registerPinterestTools(server: McpServer, config: PinterestConfi
       targetingTypes: z.array(z.string()).optional(),
       filters: z.record(z.string(), z.unknown()).optional(),
       limit: z.number().int().min(1).max(5000).prefault(500),
-      clickWindowDays: z.number().int().min(0).max(60).prefault(30),
-      engagementWindowDays: z.number().int().min(0).max(60).prefault(30),
-      viewWindowDays: z.number().int().min(0).max(60).prefault(1),
+      clickWindowDays: z.number().int().min(0).max(60).prefault(30).describe(CLICK_WINDOW_DESCRIPTION),
+      engagementWindowDays: z.number().int().min(0).max(60).prefault(30).describe(ENGAGEMENT_WINDOW_DESCRIPTION),
+      viewWindowDays: z.number().int().min(0).max(60).prefault(1).describe(VIEW_WINDOW_DESCRIPTION),
       conversionReportTime: conversionReportTimeSchema.prefault("TIME_OF_AD_ACTION"),
       attributionTypes: z.array(attributionTypeSchema).optional(),
       reportingTimezone: z.enum(["PINTEREST_TIME_ZONE", "AD_ACCOUNT_TIME_ZONE"]).prefault("PINTEREST_TIME_ZONE"),
@@ -247,6 +252,9 @@ export function registerPinterestTools(server: McpServer, config: PinterestConfi
       try {
         const adAccountId = resolveAdAccountId(config, input.adAccountId);
         const routing = planReportExecution(input);
+        if ((input.waitForReport === false || input.reportToken) && daysBetween(input.startDate, input.endDate) + 1 > ASYNC_REPORT_MAX_DAYS) {
+          throw new PinterestMcpError(`Pinterest reporting jobs cover at most ${ASYNC_REPORT_MAX_DAYS} days. Keep waitForReport=true to split ${input.startDate} to ${input.endDate} into consecutive jobs and merge them, or shorten the period.`, 400, "report_range_too_long");
+        }
         if (input.waitForReport === false || input.reportToken) {
           if (!input.reportToken) {
             const job = await client.createAsyncReport(adAccountId, buildAsyncBody(input));
@@ -256,7 +264,11 @@ export function registerPinterestTools(server: McpServer, config: PinterestConfi
           if (["FAILED", "CANCELLED", "EXPIRED", "DOES_NOT_EXIST"].includes(status.report_status)) {
             return ok({ success: false, status: "error", error: "The Pinterest reporting job is no longer available. Start a fresh report.", jobStatus: status.report_status });
           }
-          if (status.report_status !== "FINISHED" || !status.url) return ok({ success: true, status: "pending", reportToken: input.reportToken, retryAfterSeconds: 3 });
+          if (status.report_status !== "FINISHED") return ok({ success: true, status: "pending", reportToken: input.reportToken, retryAfterSeconds: 3 });
+          // FINISHED is final, and Pinterest may finish without a file: no rows, and the answer says so.
+          if (!status.url) {
+            return ok({ success: true, rows: [], rowCount: 0, returnedRows: 0, truncated: false, executionMode: "async", warnings: [...routing.warnings, `Pinterest finished this report without a file to download (size ${String(status.size ?? "unknown")}): no rows for this window.`], attribution: attributionSummary(input) });
+          }
           const rows = await client.downloadJsonReport(status.url);
           return ok({ success: true, rows: rows.slice(0, input.limit), rowCount: rows.length, returnedRows: Math.min(rows.length, input.limit), truncated: rows.length > input.limit, executionMode: "async", warnings: routing.warnings, attribution: attributionSummary(input) });
         }
@@ -264,16 +276,27 @@ export function registerPinterestTools(server: McpServer, config: PinterestConfi
           ? await runAsyncReport(client, adAccountId, input)
           : await runSyncReport(client, adAccountId, input);
 
+        const chunks = routing.executionMode === "async" ? reportChunks(input.startDate, input.endDate, input.granularity) : [];
+        const totals = input.targetingTypes?.length ? undefined : reportTotals(rows);
+        const warnings = [...routing.warnings];
+        if (chunks.length > 1) {
+          warnings.push(`Pinterest limits a reporting job to ${ASYNC_REPORT_MAX_DAYS} days: this period ran as ${chunks.length} consecutive jobs (${chunks.map((part) => `${part.startDate} to ${part.endDate}`).join(", ")})${input.granularity === "TOTAL" ? ", merged per entity with ratios recomputed from summed values" : ""}.`);
+        }
+        if (rows.length > input.limit) {
+          warnings.push(`Only ${input.limit} of ${rows.length} rows are returned. Use totals for period figures: do not add up the returned rows.`);
+        }
         return ok({
           success: true,
           rows: rows.slice(0, input.limit),
           rowCount: rows.length,
           returnedRows: Math.min(rows.length, input.limit),
           truncated: rows.length > input.limit,
+          ...(totals ? { totals: { ...totals, note: "Sum of every row of the report, before the row limit. Ratios such as ROAS, CTR, CPC and CPM are recomputed from the summed values, never averaged." } } : {}),
           executionMode: routing.executionMode,
-          warnings: routing.warnings,
+          ...(chunks.length > 1 ? { jobs: chunks } : {}),
+          warnings,
           attribution: attributionSummary(input),
-          request: buildPlannedRequest(adAccountId, input, routing.executionMode),
+          request: buildPlannedRequest(adAccountId, chunks.length > 1 ? { ...input, endDate: chunks[0]!.endDate } : input, routing.executionMode),
         });
       } catch (error) {
         return formatMcpToolError(error);
@@ -806,7 +829,6 @@ async function runSyncReport(client: PinterestClient, adAccountId: string, input
   reportingTimezone?: "PINTEREST_TIME_ZONE" | "AD_ACCOUNT_TIME_ZONE";
 }): Promise<PinterestReportRow[]> {
   const endpoint = syncEndpoint(adAccountId, input.level, Boolean(input.targetingTypes?.length));
-  const ids = await resolveEntityIds(client, adAccountId, input.level, input.entityIds);
   const idParam = syncIdParam(input.level);
 
   if (!idParam) {
@@ -814,8 +836,11 @@ async function runSyncReport(client: PinterestClient, adAccountId: string, input
     return flattenSyncResponse(payload);
   }
 
+  const ids = input.level === "AD" && !input.entityIds?.length
+    ? await deliveringAdIds(client, adAccountId, input)
+    : await resolveEntityIds(client, adAccountId, input.level, input.entityIds);
   const rows: PinterestReportRow[] = [];
-  for (const idChunk of chunk(ids, 100)) {
+  for (const idChunk of chunk(ids, SYNC_IDS_PER_CALL)) {
     const payload = await client.runSyncAnalytics(endpoint, buildSyncParams(input, idChunk, idParam));
     rows.push(...flattenSyncResponse(payload, idParam));
   }
@@ -837,9 +862,23 @@ async function runAsyncReport(client: PinterestClient, adAccountId: string, inpu
   attributionTypes?: Array<"INDIVIDUAL" | "HOUSEHOLD">;
   reportingTimezone?: "PINTEREST_TIME_ZONE" | "AD_ACCOUNT_TIME_ZONE";
 }): Promise<PinterestReportRow[]> {
-  const report = await client.createAsyncReport(adAccountId, buildAsyncBody(input));
-  const status = await client.waitForAsyncReport(adAccountId, report.token);
-  return status.url ? client.downloadJsonReport(status.url) : [];
+  const chunks = reportChunks(input.startDate, input.endDate, input.granularity);
+  if (chunks.length === 1) {
+    const report = await client.createAsyncReport(adAccountId, buildAsyncBody(input));
+    const status = await client.waitForAsyncReport(adAccountId, report.token);
+    return status.url ? client.downloadJsonReport(status.url) : [];
+  }
+  // TOTAL rows of consecutive jobs merge per entity, so ratio inputs are requested too and dropped after.
+  const merging = input.granularity === "TOTAL";
+  const added = merging ? ratioDependencies(input.columns) : [];
+  const columns = [...input.columns, ...added];
+  const rows: PinterestReportRow[] = [];
+  for (const part of chunks) {
+    const report = await client.createAsyncReport(adAccountId, buildAsyncBody({ ...input, ...part, columns }));
+    const status = await client.waitForAsyncReport(adAccountId, report.token);
+    if (status.url) rows.push(...await client.downloadJsonReport(status.url));
+  }
+  return merging ? stripColumns(mergeTotalRows(rows, input.startDate).rows, added, input.columns) : rows;
 }
 
 function buildSyncParams(input: {
@@ -947,6 +986,35 @@ function asyncLevel(level: PinterestReportLevel, targeting: boolean): PinterestA
     return `${mapped}_TARGETING` as PinterestAsyncReportLevel;
   }
   return mapped as PinterestAsyncReportLevel;
+}
+
+/** Pinterest's synchronous analytics take up to 250 campaign, ad group, ad or product group IDs a request (API v5 maxItems). */
+const SYNC_IDS_PER_CALL = 250;
+const ANY_STATUS = ["ACTIVE", "PAUSED", "ARCHIVED"];
+
+/**
+ * The ads a synchronous AD report reads when no entityIds are given: only the
+ * ads of campaigns that delivered in the window, in any status. Reading every
+ * ACTIVE and PAUSED ad of a large account costs hundreds of sequential
+ * requests whatever the period, and leaves out an ad archived after it
+ * delivered. Here: campaigns in any status, their totals over the window, then
+ * only the delivering campaigns' ads.
+ */
+async function deliveringAdIds(client: PinterestClient, adAccountId: string, input: Parameters<typeof buildSyncParams>[0]): Promise<string[]> {
+  const campaigns = (await client.getAllCampaigns(adAccountId, ANY_STATUS)).map((c) => c.id).filter(Boolean);
+  const delivering: string[] = [];
+  for (const ids of chunk(campaigns, SYNC_IDS_PER_CALL)) {
+    const payload = await client.runSyncAnalytics(`/ad_accounts/${adAccountId}/campaigns/analytics`,
+      buildSyncParams({ ...input, granularity: "TOTAL", columns: ["CAMPAIGN_ID", "SPEND_IN_DOLLAR", "IMPRESSION_1"], targetingTypes: undefined, filters: undefined }, ids, "campaign_ids"));
+    for (const row of flattenSyncResponse(payload, "campaign_ids")) {
+      if (numberValue(row.SPEND_IN_DOLLAR) > 0 || numberValue(row.IMPRESSION_1) > 0) delivering.push(String(row.CAMPAIGN_ID));
+    }
+  }
+  const ads: string[] = [];
+  for (const ids of chunk([...new Set(delivering)], SYNC_IDS_PER_CALL)) {
+    ads.push(...(await client.getAllAds(adAccountId, { campaignIds: ids, entityStatuses: ANY_STATUS })).map((ad) => ad.id));
+  }
+  return [...new Set(ads)];
 }
 
 async function resolveEntityIds(client: PinterestClient, adAccountId: string, level: PinterestReportLevel, explicit?: string[]): Promise<string[]> {
